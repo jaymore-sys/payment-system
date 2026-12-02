@@ -476,12 +476,13 @@ case 'payment':
           <?php if ($hist = history_html('invoice', $id)): ?><details class="hist"><summary>History</summary><?= $hist ?></details><?php endif ?>
         </section>
       <?php endif ?>
+      <?php if ($pm['status'] === 'approved' || $pm['paid'] > 0): ?><div class="panel pay-progress"><strong>💸 Payment</strong><?= pay_progress($pm['paid'], $pm['amount']) ?></div><?php endif ?>
       <div class="stats">
         <article class="stat" data-icon="🧾"><small>Invoice amount</small><div class="big"><?= money($pm['amount']) ?></div></article>
         <article class="stat blue" data-icon="✅"><small>Approved to pay</small><div class="big"><?= money($pm['approved_amount']) ?></div>
-          <?php if ($pm['payable'] > 0): ?><div class="sub pos"><?= money($pm['payable']) ?> ready to pay</div><?php endif ?></article>
+          <?php if ($pm['payable'] > 0): ?><div class="sub pos"><?= money($pm['payable']) ?> <?= can('pay') ? 'ready to pay' : 'to be paid' ?></div><?php endif ?></article>
         <article class="stat green" data-icon="💸"><small>Paid</small><div class="big pos"><?= money($pm['paid']) ?></div></article>
-        <article class="stat" data-icon="📌"><small>Outstanding</small><div class="big <?= $pm['outstanding'] > 0 ? 'neg' : '' ?>"><?= money($pm['outstanding']) ?></div></article>
+        <article class="stat" data-icon="📌"><small>Remaining</small><div class="big <?= $pm['outstanding'] > 0 ? 'neg' : '' ?>"><?= money($pm['outstanding']) ?></div></article>
         <article class="stat <?= $pm['days_overdue'] > 0 ? 'red' : 'blue' ?>" data-icon="📅"><small>Due date</small><div class="big"><?= $date($pm['due_date']) ?></div>
           <?php if ($pm['days_overdue'] > 0): ?><div class="sub neg"><?= (int) $pm['days_overdue'] ?> days overdue</div><?php endif ?></article>
       </div>

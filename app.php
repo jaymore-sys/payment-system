@@ -284,6 +284,15 @@ function activity_list(array $rows): void
     }
     echo '</div>';
 }
+// "₹5,000 paid · ₹5,000 remaining" with a bar: how much of the invoice has been paid so far
+function pay_progress(string|float $paid, string|float $total): string
+{
+    $pct = paise($total) > 0 ? min(100, round(paise($paid) / paise($total) * 100)) : 0;
+    $left = (paise($total) - paise($paid)) / 100;
+    return '<div class="paybar" title="' . $pct . '% paid"><i style="width:' . $pct . '%"></i></div><div class="paid-line">'
+        . ($left <= 0 ? '<span class="pos">✓ Fully paid</span>'
+           : '<span class="pos">' . money($paid) . ' paid</span> · <span class="' . (paise($paid) > 0 ? 'neg' : '') . '">' . money($left) . ' remaining</span>') . '</div>';
+}
 function inv_label(array $pm): string { return ($pm['party'] ?? '') . ' · ' . ($pm['invoice_no'] ?: '#' . $pm['id']); }
 function need(string $perm): void { if (!can($perm)) fail('Your role does not allow this.', 403); }
 function login(int|string $id): void
@@ -640,6 +649,8 @@ function requests_for_me(): array
 function requests_list(array $rows, callable $date, bool $actions = true): void
 {
     $votes = votes_for($rows);
+    $ids = array_map(fn($r) => (int) $r['id'], array_filter($rows, fn($r) => $r['type'] === 'invoice'));
+    $paid = $ids ? q('SELECT payment_id, SUM(amount) FROM payouts WHERE payment_id IN (' . implode(',', $ids) . ') GROUP BY payment_id')->fetchAll(PDO::FETCH_KEY_PAIR) : [];
     $label = ['pending' => '⏳ Waiting', 'approved' => '✓ Approved', 'rejected' => '✕ Rejected']; ?>
     <div class="reqs">
     <?php foreach ($rows as $r):
@@ -668,6 +679,9 @@ function requests_list(array $rows, callable $date, bool $actions = true): void
         <div class="req-side">
           <div class="req-amt"><?= money($r['amount']) ?><?= isset($r['invoice_amount']) && paise($r['amount']) < paise($r['invoice_amount'])
               ? '<small class="part-of">part of ' . money($r['invoice_amount']) . '</small>' : '' ?></div>
+          <?php if ($r['type'] === 'invoice' && ($r['status'] === 'approved' || isset($paid[$r['id']]))): ?>
+            <div class="req-paid"><?= pay_progress($paid[$r['id']] ?? 0, $r['invoice_amount']) ?></div>
+          <?php endif ?>
           <?php if (!$actions): // no buttons (e.g. on the send-again page itself)
                 elseif (can_decide($r['type'], (int) $r['id'])): echo review_buttons($r['type'], (int) $r['id'], $r['status']);
                 elseif ($r['status'] === 'rejected' && can_edit_request($r['created_by'])): ?>
@@ -733,7 +747,7 @@ function head(string $title, string $actions = ''): void
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
 <link rel="stylesheet" href="pico.min.css">
-<link rel="stylesheet" href="style.css?v=31">
+<link rel="stylesheet" href="style.css?v=32">
 </head>
 <?php $solo = $u && count(array_filter($nav, fn($n) => can($n[3]))) <= 1; // one-page logins (User, Developer): no menu, just a top bar ?>
 <body class="<?= $u ? 'app' : 'auth' ?><?= $solo ? ' solo' : '' ?>">
