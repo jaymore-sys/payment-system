@@ -18,14 +18,14 @@ CREATE TABLE app_meta (
   k VARCHAR(30) PRIMARY KEY,
   v VARCHAR(100) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-INSERT INTO app_meta VALUES ('schema', '14');
+INSERT INTO app_meta VALUES ('schema', '15');
 
 CREATE TABLE users (
   id            INT AUTO_INCREMENT PRIMARY KEY,
   name          VARCHAR(100) NOT NULL,
   email         VARCHAR(190) NOT NULL UNIQUE,
   password_hash VARCHAR(255) NOT NULL,           -- PHP password_hash()
-  role          ENUM('superadmin','admin','administrator','developer','user') NOT NULL DEFAULT 'administrator',
+  role          ENUM('superadmin','admin','administrator','developer','user','employee') NOT NULL DEFAULT 'administrator',
   deleted_at    DATETIME NULL,                    -- deleted user: cannot log in, name kept on old records
   created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -68,7 +68,7 @@ CREATE TABLE payments (
   invoice_no    VARCHAR(60),
   invoice_date  DATE,
   products      TEXT NOT NULL,                   -- products / remarks
-  bill_type     ENUM('gst','cash') NOT NULL,
+  bill_type     ENUM('gst','cash','proforma','advance') NOT NULL,
   amount        DECIMAL(14,2) NOT NULL,          -- invoice amount
   request_amount  DECIMAL(14,2),                -- amount asked for in the current approval round (full or a part)
   approved_amount DECIMAL(14,2) NOT NULL DEFAULT 0, -- total approved to pay so far (payments can't go above it)
@@ -192,6 +192,17 @@ CREATE TABLE inbox (
   FOREIGN KEY (payment_id)  REFERENCES payments(id) ON DELETE SET NULL,
   FOREIGN KEY (closed_by)   REFERENCES users(id),
   INDEX (closed_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- everything people do in the app (Administrator reads it as the activity log)
+CREATE TABLE activity (
+  id         INT AUTO_INCREMENT PRIMARY KEY,
+  user_id    INT NOT NULL,
+  what       VARCHAR(500) NOT NULL,
+  link       VARCHAR(120) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id),
+  INDEX (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- who an invoice / receipt request was sent to, and each admin's vote; everyone votes, all yes = approved, any no = rejected

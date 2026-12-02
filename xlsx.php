@@ -10,7 +10,7 @@ function register_workbook(array $rows, string $filters): never
     $reg = [];
     foreach ($rows as $r) {
         $reg[] = [$r['invoice_date'], $r['invoice_no'] ?: '-', $r['party'], $r['amount'], $r['paid'], $r['outstanding'], $r['due_date'],
-                  $r['days_overdue'], $r['pay_status'], $r['products'], $r['days_since_invoice'], ucfirst($r['status']), strtoupper($r['bill_type'])];
+                  $r['days_overdue'], $r['pay_status'], $r['products'], $r['days_since_invoice'], ucfirst($r['status']), bill_label($r['bill_type'])];
     }
     $sum = fn($k) => array_sum(array_map(fn($r) => paise($r[$k]), array_filter($rows, fn($r) => $r['status'] !== 'rejected'))) / 100;
     $reg[] = [['total', null], ['head', 'Total (excl. rejected)'], null, ['total', $sum('amount')], ['total', $sum('paid')], ['total', $sum('outstanding')]];

@@ -203,6 +203,12 @@ const MIGRATIONS = [
     14 => [ // deleted users: login switched off, name kept on old records
         "ALTER TABLE users ADD COLUMN deleted_at DATETIME NULL",
     ],
+    15 => [ // employee role, proforma / advance bills, activity log
+        "ALTER TABLE users MODIFY role ENUM('superadmin','admin','administrator','developer','user','employee') NOT NULL DEFAULT 'administrator'",
+        "ALTER TABLE payments MODIFY bill_type ENUM('gst','cash','proforma','advance') NOT NULL",
+        "CREATE TABLE IF NOT EXISTS activity (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, what VARCHAR(500) NOT NULL, link VARCHAR(120) NULL,
+           created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (user_id) REFERENCES users(id), INDEX (created_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+    ],
 ];
 
 function q(string $sql, array $args = []): PDOStatement
@@ -224,27 +230,55 @@ function me(): ?array
     if ($u === false) $u = isset($_SESSION['uid']) ? (q('SELECT * FROM users WHERE id = ? AND deleted_at IS NULL', [$_SESSION['uid']])->fetch() ?: null) : null;
     return $u;
 }
-const ROLES = ['administrator' => 'Administrator: makes requests', 'admin' => 'Admin: approves', 'superadmin' => 'Super admin: views everything',
-               'developer' => 'Developer: manages logins', 'user' => 'User: only sends invoice photos'];
+const ROLES = ['administrator' => 'Administrator: full rights, pays', 'employee' => 'Employee: makes requests, cannot pay', 'admin' => 'Admin: approves',
+               'superadmin' => 'Super admin: views everything', 'developer' => 'Developer: manages logins', 'user' => 'User: only sends invoice photos'];
 // who may do what; every permission check in the app goes through can()/need()
 const PERMS = [
-    'view'       => ['superadmin', 'admin', 'administrator'], // invoices, receipts, party outstanding, files
-    'request'    => ['administrator'],                        // create/edit invoices and receipts
-    'approve'    => ['admin'],                                // yes / no on requests sent to them
-    'pay'        => ['administrator'],                        // record payments against approved invoices
-    'files'      => ['administrator'],
-    'chat'       => ['superadmin', 'admin', 'administrator'],
-    'manage'     => ['admin'],                                // corrections: remove a payment, delete an invoice/receipt
-    'balance'    => ['administrator'],                        // add / delete balance entries directly, no approval
-    'see_cash'   => ['superadmin', 'administrator'],
-    'statement'  => ['superadmin', 'administrator'],
-    'import'     => ['administrator'],
-    'users'      => ['developer'],
-    'see_users'  => ['superadmin', 'developer'],
-    'upload'     => ['user'],                                 // send invoice photos to the Administrator, see own uploads
-    'inbox'      => ['administrator'],                        // turn those photos into invoices
+    'view'         => ['superadmin', 'admin', 'administrator', 'employee'], // invoices, receipts, party outstanding, files
+    'request'      => ['administrator', 'employee'],            // create/edit invoices and receipts, send for approval
+    'all_requests' => ['administrator'],                        // see and edit everyone's requests (employee: only their own)
+    'approve'      => ['admin'],                                // yes / no on requests sent to them
+    'pay'          => ['administrator'],                        // record payments against approved invoices
+    'files'        => ['administrator', 'employee'],
+    'chat'         => ['superadmin', 'admin', 'administrator', 'employee'],
+    'manage'       => ['admin'],                                // corrections: remove a payment, delete an invoice/receipt
+    'balance'      => ['administrator'],                        // add / delete balance entries directly, no approval
+    'see_cash'     => ['superadmin', 'administrator'],          // current balance (employee never sees it)
+    'statement'    => ['superadmin', 'administrator', 'employee'], // employee: money in / out only, no balance figures
+    'import'       => ['administrator', 'employee'],
+    'activity'     => ['superadmin', 'administrator'],          // activity log of everyone's actions
+    'users'        => ['developer'],
+    'see_users'    => ['superadmin', 'developer'],
+    'upload'       => ['user'],                                 // send invoice photos to the Administrator, see own uploads
+    'inbox'        => ['administrator'],                        // turn those photos into invoices
 ];
+const BILL_TYPES = ['gst' => 'GST bill', 'cash' => 'Cash bill', 'proforma' => 'Proforma', 'advance' => 'Advance'];
+function bill_label(?string $t): string { return BILL_TYPES[$t] ?? (string) $t; }
 function can(string $perm): bool { return in_array(me()['role'] ?? '', PERMS[$perm], true); }
+// employee works only on their own requests; administrator on everyone's
+function can_edit_request(int|string $created_by): bool { return can('request') && (can('all_requests') || (int) $created_by === (int) me()['id']); }
+// one line in the activity log
+function activity(string $what, ?string $link = null): void
+{
+    q('INSERT INTO activity (user_id, what, link) VALUES (?, ?, ?)', [me()['id'], mb_substr($what, 0, 500), $link]);
+}
+// activity rows: who (role) · what · when, newest first, grouped by day
+function activity_list(array $rows): void
+{
+    $day = null;
+    echo '<div class="acts">';
+    foreach ($rows as $r) {
+        $d = date('Y-m-d', strtotime($r['created_at']));
+        if ($d !== $day) { $day = $d; echo '<div class="act-day">' . h($d === date('Y-m-d') ? 'Today' : ($d === date('Y-m-d', strtotime('-1 day')) ? 'Yesterday' : date('D, d M Y', strtotime($d)))) . '</div>'; }
+        $what = h($r['what']);
+        echo '<div class="act r-' . h($r['role']) . '"><span class="avatar">' . h(mb_strtoupper(mb_substr($r['name'], 0, 1))) . '</span><div class="act-body">'
+            . '<div><b>' . h($r['name']) . '</b> <span class="role-tag">' . h(strtok(ROLES[$r['role']] ?? $r['role'], ':')) . '</span>'
+            . ' <small>' . h(date('H:i', strtotime($r['created_at']))) . '</small></div>'
+            . '<div class="act-what">' . ($r['link'] ? '<a href="' . h($r['link']) . '">' . $what . '</a>' : $what) . '</div></div></div>';
+    }
+    echo '</div>';
+}
+function inv_label(array $pm): string { return ($pm['party'] ?? '') . ' · ' . ($pm['invoice_no'] ?: '#' . $pm['id']); }
 function need(string $perm): void { if (!can($perm)) fail('Your role does not allow this.', 403); }
 function login(int|string $id): void
 {
@@ -611,7 +645,7 @@ function requests_list(array $rows, callable $date, bool $actions = true): void
       <article class="req s-<?= $r['status'] ?>">
         <div class="req-main">
           <div class="req-head"><a class="req-title" href="<?= $link ?>"><?= h($r['party']) ?></a><span class="st st-<?= $r['status'] ?>"><?= $label[$r['status']] ?? h($r['status']) ?></span></div>
-          <div class="req-line"><strong><?= h($r['ref']) ?></strong><?= $r['item'] !== '' ? ' · ' . h($r['item']) : '' ?><?= $r['bill_type'] ? ' · ' . strtoupper($r['bill_type']) . ' bill' : '' ?></div>
+          <div class="req-line"><strong><?= h($r['ref']) ?></strong><?= $r['item'] !== '' ? ' · ' . h($r['item']) : '' ?><?= $r['bill_type'] ? ' · ' . bill_label($r['bill_type']) : '' ?></div>
           <div class="req-meta">
             <span>👤 <?= h($r['by_name']) ?> · <?= $date($r['created_at']) ?></span>
             <?php if ($days !== null): ?><span class="<?= $days < 0 ? 'neg' : '' ?>">⏰ <?= $days < 0 ? abs($days) . ' days overdue' : ($days === 0 ? 'due today' : 'due ' . $date($r['due_date'])) ?></span><?php endif ?>
@@ -630,7 +664,7 @@ function requests_list(array $rows, callable $date, bool $actions = true): void
               ? '<small class="part-of">part of ' . money($r['invoice_amount']) . '</small>' : '' ?></div>
           <?php if (!$actions): // no buttons (e.g. on the send-again page itself)
                 elseif (can_decide($r['type'], (int) $r['id'])): echo review_buttons($r['type'], (int) $r['id'], $r['status']);
-                elseif ($r['status'] === 'rejected' && can('request')): ?>
+                elseif ($r['status'] === 'rejected' && can_edit_request($r['created_by'])): ?>
             <a role="button" class="resend" href="?p=resend&type=<?= $r['type'] ?>&id=<?= (int) $r['id'] ?>">🔁 Send again</a>
           <?php endif ?>
         </div>
@@ -679,7 +713,7 @@ function head(string $title, string $actions = ''): void
     $nav = [['home', '📊', 'Dashboard', 'view'], ['approvals', '✅', 'Approvals', 'view'], ['payments', '🧾', 'Invoices', 'view'],
             ['outstanding', '📌', 'Party outstanding', 'view'], ['receivables', '💰', 'Receipts', 'view'], ['cash', '🏦', 'Balance', 'see_cash'],
             ['statement', '📒', 'Statement', 'statement'], ['chat', '💬', 'Team chat', 'chat'], ['import', '📥', 'Import Excel', 'import'],
-            ['users', '👥', 'Users', 'see_users'], ['inbox', '📨', 'Invoice inbox', 'inbox'], ['uploads', '📤', 'Send invoice photo', 'upload']];
+            ['users', '👥', 'Users', 'see_users'], ['inbox', '📨', 'Invoice inbox', 'inbox'], ['activity', '🕑', 'Activity log', 'activity'], ['uploads', '📤', 'Send invoice photo', 'upload']];
     // red badges: votes waiting (admins), invoice photos not handled yet (Administrator)
     $badges = $u ? ['approvals' => pending_for_me(), 'inbox' => can('inbox') ? (int) q('SELECT COUNT(*) FROM inbox WHERE closed_at IS NULL')->fetchColumn() : 0] : [];
     $count = max($badges ?: [0]); $count_to = array_search($count, $badges ?: [0]); ?>
@@ -693,7 +727,7 @@ function head(string $title, string $actions = ''): void
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
 <link rel="stylesheet" href="pico.min.css">
-<link rel="stylesheet" href="style.css?v=29">
+<link rel="stylesheet" href="style.css?v=30">
 </head>
 <?php $solo = $u && count(array_filter($nav, fn($n) => can($n[3]))) <= 1; // one-page logins (User, Developer): no menu, just a top bar ?>
 <body class="<?= $u ? 'app' : 'auth' ?><?= $solo ? ' solo' : '' ?>">

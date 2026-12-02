@@ -121,7 +121,7 @@ case 'home':
         $bal = q('SELECT balance FROM current_balance')->fetchColumn();
         $mon = q("SELECT (SELECT COALESCE(SUM(amount), 0) FROM receivables WHERE status = 'approved' AND received_on >= DATE_FORMAT(CURDATE(), '%Y-%m-01')) AS received,
                          (SELECT COALESCE(SUM(amount), 0) FROM payouts WHERE in_balance AND paid_on >= DATE_FORMAT(CURDATE(), '%Y-%m-01')) AS paid")->fetch();
-        $open_req = can('request') ? (int) q("SELECT COUNT(*) FROM requests WHERE created_by = ? AND status = 'pending'", [me()['id']])->fetchColumn()
+        $open_req = can('request') && !can('all_requests') ? (int) q("SELECT COUNT(*) FROM requests WHERE created_by = ? AND status = 'pending'", [me()['id']])->fetchColumn()
                                    : (int) q("SELECT COUNT(*) FROM requests WHERE status = 'pending'")->fetchColumn();
         $acts = can('request') ? '<a href="?p=payment" role="button">＋ New invoice</a><a href="?p=receivables#add" role="button" class="secondary">＋ Receipt</a>' : '';
         head('Dashboard', $acts);
@@ -129,10 +129,14 @@ case 'home':
           <a class="alert-link" href="?p=inbox">📨 <strong><?= $n ?> new invoice photo<?= $n > 1 ? 's' : '' ?></strong> sent in — make the invoice<?= $n > 1 ? 's' : '' ?> →</a>
         <?php endif ?>
         <div class="stats">
+          <?php if (can('see_cash')): ?>
           <article class="stat" data-icon="🏦"><small>Current balance</small><div class="big <?= $bal < 0 ? 'neg' : '' ?>"><?= money($bal) ?></div></article>
+          <?php else: // employee: no current balance ?>
+          <article class="stat" data-icon="🧾"><small>Total invoiced</small><div class="big"><a href="?p=payments"><?= money($t['invoiced']) ?></a></div></article>
+          <?php endif ?>
           <article class="stat" data-icon="📌"><small>Total outstanding</small><div class="big"><a href="?p=outstanding"><?= money($t['outstanding']) ?></a></div></article>
           <article class="stat red" data-icon="⏰"><small>Overdue outstanding</small><div class="big neg"><a href="?p=payments&age=overdue"><?= money($t['overdue']) ?></a></div></article>
-          <article class="stat green" data-icon="📨"><small><?= can('request') ? 'My pending requests' : 'Pending approvals' ?></small>
+          <article class="stat green" data-icon="📨"><small><?= can('request') && !can('all_requests') ? 'My pending requests' : 'Pending approvals' ?></small>
             <div class="big"><a href="?p=approvals"><?= $open_req ?></a></div></article>
         </div>
         <div class="two">
@@ -151,6 +155,10 @@ case 'home':
         </div>
         <h3>⏰ Due within 7 days / overdue</h3>
         <?php $dues ? $due_table() : print('<div class="panel empty">Nothing due in the next 7 days. 🎉</div>');
+        if (can('activity') && ($recent = q('SELECT a.*, u.name, u.role FROM activity a JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 6')->fetchAll())): ?>
+          <h3>🕑 Latest activity <small><a href="?p=activity">see all →</a></small></h3>
+          <?php activity_list($recent);
+        endif;
     endif;
     if ($popup): ?>
       <dialog open><article>
@@ -168,6 +176,9 @@ case 'approvals':
         $type = enum_in($_POST['type'] ?? '', array_keys(REVIEWABLE));
         $id = (int) ($_POST['id'] ?? 0);
         $msg = review($type, $id, $a === 'approve', trim($_POST['reason'] ?? ''));
+        $r = q(REQUESTS_SQL . ' WHERE r.type = ? AND r.id = ?', [$type, $id])->fetch();
+        activity(($a === 'approve' ? '✓ Approved ' : '✕ Rejected ') . ($r ? $r['party'] . ' · ' . $r['ref'] . ' — ' . money($r['amount']) : "#$id")
+                 . ($a === 'approve' ? '' : ' — “' . trim($_POST['reason'] ?? '') . '”'), "?p=payment&id=$id");
         $ref = $_SERVER['HTTP_REFERER'] ?? '';
         $back = $type === 'invoice' && str_contains($ref, 'p=payment&') ? "?p=payment&id=$id" : (str_contains($ref, 'p=approvals') ? '?p=approvals' : '?');
         go($back, $msg);
@@ -179,10 +190,14 @@ case 'approvals':
                    AND ra.user_id = ? AND ra.decision <> 'pending') ORDER BY r.created_at", [me()['id']])->fetchAll();
         $title = 'Waiting for your vote';
     } elseif (can('request')) { // tabs: everything / waiting / rejected / approved; rejected first, they need action
-        $all = q(REQUESTS_SQL . " WHERE r.created_by = ? AND r.approvers IS NOT NULL ORDER BY FIELD(r.status, 'rejected', 'pending', 'approved'), r.created_at DESC LIMIT 300", [me()['id']])->fetchAll();
+        // Administrator: everyone's requests (filter by person); Employee: only their own
+        $people = can('all_requests') ? q("SELECT DISTINCT u.id, u.name FROM requests r JOIN users u ON u.id = r.created_by ORDER BY u.name")->fetchAll(PDO::FETCH_KEY_PAIR) : [];
+        $by = can('all_requests') ? (int) ($_GET['by'] ?? 0) : (int) me()['id'];
+        $all = q(REQUESTS_SQL . ' WHERE r.approvers IS NOT NULL' . ($by ? ' AND r.created_by = ' . $by : '')
+                 . " ORDER BY FIELD(r.status, 'rejected', 'pending', 'approved'), r.created_at DESC LIMIT 300")->fetchAll();
         $tab = enum_in($_GET['s'] ?? 'all', ['all', 'pending', 'rejected', 'approved']);
         $rows = $tab === 'all' ? $all : array_values(array_filter($all, fn($r) => $r['status'] === $tab));
-        $title = 'My requests';
+        $title = can('all_requests') ? 'Requests' : 'My requests';
     } else {
         $rows = q(REQUESTS_SQL . " WHERE r.status = 'pending' ORDER BY r.created_at")->fetchAll();
         $title = 'Pending approvals';
@@ -191,8 +206,12 @@ case 'approvals':
     if (isset($all)): $n = array_count_values(array_column($all, 'status')); ?>
       <nav class="tabs">
       <?php foreach (['all' => ['All', count($all)], 'pending' => ['⏳ Waiting', $n['pending'] ?? 0], 'rejected' => ['✕ Rejected', $n['rejected'] ?? 0], 'approved' => ['✓ Approved', $n['approved'] ?? 0]] as $k => [$l, $c]): ?>
-        <a href="?p=approvals&s=<?= $k ?>" class="<?= $k === $tab ? 'on' : '' ?> t-<?= $k ?>"><?= $l ?> <b><?= $c ?></b></a>
+        <a href="?p=approvals&s=<?= $k ?><?= $people && $by ? "&by=$by" : '' ?>" class="<?= $k === $tab ? 'on' : '' ?> t-<?= $k ?>"><?= $l ?> <b><?= $c ?></b></a>
       <?php endforeach ?></nav>
+      <?php if (count($people) > 1): ?>
+      <nav class="tabs people"><a href="?p=approvals&s=<?= $tab ?>" class="<?= $by ? '' : 'on' ?>">👥 Everyone</a>
+        <?php foreach ($people as $pid => $pname): ?><a href="?p=approvals&s=<?= $tab ?>&by=<?= $pid ?>" class="<?= $by === $pid ? 'on' : '' ?>">👤 <?= h($pname) ?></a><?php endforeach ?></nav>
+      <?php endif ?>
     <?php endif;
     $rows ? requests_list($rows, $date) : print('<div class="panel empty">Nothing here right now. 🎉</div>');
     if ($voted): ?><h3>🗳 You voted — waiting for others</h3><?php requests_list($voted, $date); endif;
@@ -205,6 +224,8 @@ case 'resend':
     $id = (int) ($_GET['id'] ?? 0);
     $req = q(REQUESTS_SQL . ' WHERE r.type = ? AND r.id = ?', [$type, $id])->fetch() ?: fail('Request not found', 404);
     if ($req['status'] !== 'rejected') fail('Only a rejected request can be sent again. This one is ' . $req['status'] . '.');
+    if (!can_edit_request($req['created_by'])) fail('Only the person who made this request (or the Administrator) can send it again.', 403);
+    $label = $req['party'] . ' · ' . $req['ref'];
     $inv = q('SELECT amount, approved_amount, request_amount FROM payments WHERE id = ?', [$id])->fetch();
     $max = number_format((paise($inv['amount']) - paise($inv['approved_amount'])) / 100, 2, '.', '');
     if ($post) {
@@ -212,6 +233,7 @@ case 'resend':
         $approvers = approver_in();
         q('UPDATE payments SET request_amount = ? WHERE id = ?', [$req, $id]);
         send_request($type, $id, $approvers, true, pay_text($req, $inv['amount']) . (trim($_POST['note'] ?? '') !== '' ? ' — ' . trim($_POST['note']) : ''));
+        activity("🔁 Sent again for approval: $label — " . pay_text($req, $inv['amount']), "?p=payment&id=$id");
         go($type === 'invoice' ? "?p=payment&id=$id" : '?p=approvals', 'Sent again for approval');
     }
     head('Send again for approval'); ?>
@@ -236,7 +258,7 @@ case 'payments':
     if (in_array($_GET['status'] ?? '', STATUSES, true)) { $w[] = 'status = ?'; $args[] = $_GET['status']; $desc[] = $_GET['status']; }
     if (in_array($_GET['pay'] ?? '', PAY_STATES, true)) { $w[] = 'pay_status = ?'; $args[] = $_GET['pay']; $desc[] = $_GET['pay']; }
     if (($_GET['pay'] ?? '') === 'ready') { $w[] = 'payable > 0'; $desc[] = 'ready to pay'; }
-    if (in_array($_GET['bill'] ?? '', ['gst', 'cash'], true)) { $w[] = 'bill_type = ?'; $args[] = $_GET['bill']; $desc[] = strtoupper($_GET['bill']) . ' bills'; }
+    if (isset(BILL_TYPES[$_GET['bill'] ?? ''])) { $w[] = 'bill_type = ?'; $args[] = $_GET['bill']; $desc[] = BILL_TYPES[$_GET['bill']]; }
     if (($s = trim($_GET['party'] ?? '')) !== '') { $w[] = 'party LIKE ?'; $args[] = "%$s%"; $desc[] = "party: $s"; }
     if (($s = trim($_GET['product'] ?? '')) !== '') { $w[] = 'products = ?'; $args[] = $s; $desc[] = "product: $s"; }
     $ages = ['overdue' => 'days_overdue > 0', 'not_due' => 'outstanding > 0 AND days_overdue = 0', 'd1_30' => 'days_overdue BETWEEN 1 AND 30',
@@ -262,7 +284,7 @@ case 'payments':
         <?php foreach (STATUSES as $st): ?><option <?= $sel('status', $st) ?>><?= $st ?></option><?php endforeach ?></select></label>
       <label>Overdue<select name="age"><option value="">All</option><option value="overdue" <?= $sel('age', 'overdue') ?>>Any overdue</option>
         <?php foreach (AGEING as $k => $label): ?><option value="<?= $k ?>" <?= $sel('age', $k) ?>><?= h($label) ?></option><?php endforeach ?></select></label>
-      <label>Bill<select name="bill"><option value="">All</option><option value="gst" <?= $sel('bill', 'gst') ?>>GST</option><option value="cash" <?= $sel('bill', 'cash') ?>>Cash</option></select></label>
+      <label>Bill<select name="bill"><option value="">All</option><?php foreach (BILL_TYPES as $k => $l): ?><option value="<?= $k ?>" <?= $sel('bill', $k) ?>><?= $l ?></option><?php endforeach ?></select></label>
       <label>Party<input name="party" value="<?= h($_GET['party'] ?? '') ?>" placeholder="Search"></label>
       <label>Product<select name="product"><option value="">All</option>
         <?php foreach (q('SELECT name FROM products ORDER BY name')->fetchAll(PDO::FETCH_COLUMN) as $n): ?><option <?= $sel('product', $n) ?>><?= h($n) ?></option><?php endforeach ?></select></label>
@@ -310,7 +332,7 @@ case 'payment':
     $inb = $from ? (q('SELECT i.*, u.name AS by_name FROM inbox i JOIN users u ON u.id = i.uploaded_by WHERE i.id = ? AND i.closed_at IS NULL', [$from])->fetch()
                     ?: fail('That invoice photo was already handled.')) : null;
     // administrator can edit until fully paid; any edit goes back for approval
-    $editable = can('request') && (!$pm || $pm['outstanding'] > 0);
+    $editable = can('request') && (!$pm || ($pm['outstanding'] > 0 && can_edit_request($pm['created_by'])));
     $uid = me()['id'];
 
     if ($post) {
@@ -321,7 +343,7 @@ case 'payment':
             $amount = amount_in($_POST['amount'] ?? '');
             if ($pm && paise($amount) < paise($pm['paid'])) fail('Amount cannot be less than what is already paid (' . money($pm['paid']) . ')');
             [$party, $product, $files] = [picked('party'), picked('product'), checked_uploads('files')];
-            $f = [trim($_POST['invoice_no'] ?? '') ?: null, date_in($_POST['invoice_date'] ?? ''), enum_in($_POST['bill_type'] ?? '', ['gst', 'cash']),
+            $f = [trim($_POST['invoice_no'] ?? '') ?: null, date_in($_POST['invoice_date'] ?? ''), enum_in($_POST['bill_type'] ?? '', array_keys(BILL_TYPES)),
                   $amount, date_in($_POST['due_date'] ?? ''), ($approvers = approver_in())[0]];
             // same invoice no. already entered for this party? warn (possible double payment), allow "Save anyway"
             if ($f[0] !== null && empty($_POST['dup_ok'])) {
@@ -360,6 +382,9 @@ case 'payment':
                 q('UPDATE inbox SET payment_id = ?, closed_by = ?, closed_at = NOW() WHERE id = ?', [$id, $uid, $inb['id']]);
             }
             send_request('invoice', $id, $approvers, (bool) $pm, pay_text($req, $amount) . ($pm ? ' — invoice details were edited' : ''));
+            activity(($pm ? '✏️ Edited invoice ' : '🧾 New invoice ') . $party . ' · ' . (trim($_POST['invoice_no'] ?? '') ?: "#$id") . ' — '
+                     . bill_label($_POST['bill_type']) . ', ' . money($amount) . '; asked for ' . pay_text($req, $amount) . ' from ' . names_of($approvers)
+                     . ($inb ? ' (from an invoice photo)' : ''), "?p=payment&id=$id");
             go("?p=payment&id=$id", 'Saved and sent for approval');
         case 'pay': // record a full or part payment
             need('pay');
@@ -373,18 +398,21 @@ case 'payment':
             if (paise($amt) > $left) fail('That is more than the approved amount still to pay (' . money($left / 100) . ').');
             q('INSERT INTO payouts (payment_id, amount, paid_on, note, created_by) VALUES (?, ?, ?, ?, ?)', [$id, $amt, $on, trim($_POST['note'] ?? '') ?: null, $uid]);
             db()->commit();
+            $act = '💸 Paid ' . money($amt) . ' on ' . date('d M Y', strtotime($on));
             break;
         case 'next':
-            need('request');
+            if (!can_edit_request($pm['created_by'])) fail('Only the person who made this request (or the Administrator) can ask for the next part.', 403);
             if ($pm['status'] === 'pending') fail('A request for this invoice is already waiting for votes.');
             $req = request_in(number_format((paise($pm['amount']) - paise($pm['approved_amount'])) / 100, 2, '.', ''));
             $approvers = approver_in();
             q('UPDATE payments SET request_amount = ? WHERE id = ?', [$req, $id]);
             send_request('invoice', $id, $approvers, true, 'next ' . pay_text($req, $pm['amount']) . (trim($_POST['note'] ?? '') !== '' ? ' — ' . trim($_POST['note']) : ''));
+            activity('➕ Asked for the next part: ' . inv_label($pm) . ' — ' . pay_text($req, $pm['amount']), "?p=payment&id=$id");
             go("?p=payment&id=$id", 'Next part sent for approval');
         case 'unpay':
             need('manage');
             q('DELETE FROM payouts WHERE id = ? AND payment_id = ?', [(int) ($_POST['payout'] ?? 0), $id])->rowCount() ?: fail('Payment not found', 404);
+            $act = '↩️ Removed a recorded payment';
             break;
         case 'delete':
             need('manage');
@@ -393,6 +421,7 @@ case 'payment':
             q('DELETE FROM payments WHERE id = ?', [$id]);
             q("DELETE FROM request_approvers WHERE type = 'invoice' AND request_id = ?", [$id]);
             q("DELETE FROM request_log WHERE type = 'invoice' AND request_id = ?", [$id]);
+            activity('🗑 Deleted invoice ' . inv_label($pm) . ' — ' . money($pm['amount']));
             go('?p=payments', "Invoice #$id deleted");
         case 'due':
             if (!$editable) fail('This invoice cannot be edited by you', 403);
@@ -401,31 +430,36 @@ case 'payment':
             $note = trim($_POST['note'] ?? '');
             q("INSERT INTO messages (payment_id, user_id, kind, body) VALUES (?, ?, 'followup', ?)",
               [$id, $uid, 'Due date changed ' . date('d M Y', strtotime($pm['due_date'])) . ' → ' . date('d M Y', strtotime($new)) . ($note !== '' ? ". $note" : '')]);
+            $act = '📅 Changed due date to ' . date('d M Y', strtotime($new));
             break;
         case 'msg':
             need('chat');
             q('INSERT INTO messages (payment_id, user_id, kind, body) VALUES (?, ?, ?, ?)', [$id, $uid, enum_in($_POST['kind'] ?? 'chat', ['chat', 'followup']), req('body')]);
+            $act = '💬 Wrote: “' . mb_strimwidth(req('body'), 0, 80, '…') . '”';
             break;
         case 'upload':
             need('files');
             save_uploads($id, checked_uploads('file') ?: fail('Choose a file to upload'));
+            $act = '📎 Attached a file';
             break;
         case 'unattach':
             $att = q('SELECT * FROM attachments WHERE id = ? AND payment_id = ?', [(int) ($_POST['att'] ?? 0), $id])->fetch() ?: fail('File not found', 404);
             if ($att['uploaded_by'] != $uid && !can('manage')) fail('Only the uploader or admin can remove this file', 403);
             @unlink(upload_dir() . '/' . basename($att['file_path']));
             q('DELETE FROM attachments WHERE id = ?', [$att['id']]);
+            $act = '🗑 Removed file ' . $att['file_name'];
             break;
         default:
             fail('Unknown action');
         }
+        activity($act . ' — ' . inv_label($pm), "?p=payment&id=$id");
         go("?p=payment&id=$id", 'Saved');
     }
 
     head($pm ? 'Invoice ' . ($pm['invoice_no'] ?: "#$id") : 'New invoice', $pm ? '<a href="?p=payments" role="button" class="secondary">← All invoices</a>' : '');
     if ($pm):
         $payouts = q('SELECT po.*, u.name FROM payouts po JOIN users u ON u.id = po.created_by WHERE po.payment_id = ? ORDER BY po.paid_on, po.id', [$id])->fetchAll(); ?>
-      <p><?= badge($pm['pay_status']) ?> <?= badge($pm['status']) ?> &nbsp; <strong><?= h($pm['party']) ?></strong> · <?= strtoupper($pm['bill_type']) ?> bill
+      <p><?= badge($pm['pay_status']) ?> <?= badge($pm['status']) ?> &nbsp; <strong><?= h($pm['party']) ?></strong> · <?= bill_label($pm['bill_type']) ?>
         <?= $pm['invoice_date'] ? ' · dated ' . $date($pm['invoice_date']) : '' ?> · <?= h($pm['products']) ?><br>
         <small>Added by <?= h($pm['creator']) ?> on <?= $date($pm['created_at']) ?></small></p>
       <?php $votes = votes_for([['type' => 'invoice', 'id' => $id]])["invoice:$id"] ?? [];
@@ -473,7 +507,7 @@ case 'payment':
       <?php endif ?>
 
       <?php $left = (paise($pm['amount']) - paise($pm['approved_amount'])) / 100;
-      if (can('request') && $pm['status'] === 'approved' && $left > 0): ?>
+      if (can_edit_request($pm['created_by']) && $pm['status'] === 'approved' && $left > 0): ?>
         <details class="panel" id="next"><summary>➕ Request next part <small>(<?= money($left) ?> not approved yet)</small></summary>
           <form method="post"><?= csrf_field() ?><input type="hidden" name="a" value="next">
             <?= pay_mode_html(number_format($left, 2, '.', '')) ?>
@@ -502,7 +536,7 @@ case 'payment':
           <div class="grid">
             <label>Invoice no.<input name="invoice_no" value="<?= h($pm['invoice_no'] ?? '') ?>" placeholder="leave empty if none"></label>
             <label>Invoice date<input type="date" name="invoice_date" value="<?= h($pm['invoice_date'] ?? date('Y-m-d')) ?>" required></label>
-            <label>Bill type<select name="bill_type"><option value="gst">GST bill</option><option value="cash" <?= ($pm['bill_type'] ?? '') === 'cash' ? 'selected' : '' ?>>Cash bill</option></select></label>
+            <label>Bill type<select name="bill_type"><?php foreach (BILL_TYPES as $k => $l): ?><option value="<?= $k ?>" <?= ($pm['bill_type'] ?? '') === $k ? 'selected' : '' ?>><?= $l ?></option><?php endforeach ?></select></label>
           </div>
           <div class="grid">
             <label>Invoice amount (₹)<input name="amount" inputmode="decimal" value="<?= h($pm['amount'] ?? '') ?>" required></label>
@@ -565,6 +599,7 @@ case 'uploads':
         $note = mb_substr(trim($_POST['note'] ?? ''), 0, 500);
         foreach ($files as $f)
             q('INSERT INTO inbox (file_path, file_name, note, uploaded_by) VALUES (?, ?, ?, ?)', [store_upload($f), mb_substr($f['name'], 0, 255), $note, me()['id']]);
+        activity('📤 Sent ' . count($files) . ' invoice photo' . (count($files) > 1 ? 's' : '') . ($note !== '' ? " — “{$note}”" : ''), '?p=inbox');
         go('?p=uploads', count($files) . ' file' . (count($files) > 1 ? 's' : '') . ' sent to the Administrator');
     }
     $rows = q('SELECT * FROM inbox WHERE uploaded_by = ? ORDER BY id DESC LIMIT 100', [me()['id']])->fetchAll();
@@ -590,6 +625,7 @@ case 'inbox':
     if ($post) { // closed without an invoice (duplicate, not a bill, …)
         $n = q("UPDATE inbox SET closed_by = ?, closed_at = NOW(), close_note = ? WHERE id = ? AND closed_at IS NULL",
                [me()['id'], mb_substr(req('reason'), 0, 500), (int) ($_POST['id'] ?? 0)])->rowCount();
+        if ($n) activity('✕ Closed an invoice photo — “' . req('reason') . '”', '?p=inbox');
         go('?p=inbox', $n ? 'Closed' : 'Already handled');
     }
     $q = 'SELECT i.*, u.name AS by_name, pm.invoice_no FROM inbox i JOIN users u ON u.id = i.uploaded_by LEFT JOIN payments pm ON pm.id = i.payment_id';
@@ -625,6 +661,7 @@ case 'chat':
     if ($post) {
         need('chat');
         q("INSERT INTO messages (payment_id, user_id, kind, body) VALUES (NULL, ?, 'chat', ?)", [me()['id'], req('body')]);
+        activity('💬 Team chat: “' . mb_strimwidth(req('body'), 0, 80, '…') . '”', '?p=chat');
         go('?p=chat');
     }
     $msgs = array_reverse(q('SELECT m.*, u.name FROM messages m JOIN users u ON u.id = m.user_id WHERE m.payment_id IS NULL ORDER BY m.id DESC LIMIT 200')->fetchAll());
@@ -650,7 +687,9 @@ case 'receivables':
     if ($post) {
         if ($a === 'delete') {
             need('manage');
+            $rc = q('SELECT r.amount, COALESCE(c.name, p.name) AS who FROM receivables r LEFT JOIN customers c ON c.id = r.customer_id LEFT JOIN parties p ON p.id = r.party_id WHERE r.id = ?', [(int) ($_POST['id'] ?? 0)])->fetch();
             q('DELETE FROM receivables WHERE id = ?', [(int) ($_POST['id'] ?? 0)]);
+            if ($rc) activity('🗑 Deleted receipt ' . $rc['who'] . ' — ' . money($rc['amount']), '?p=receivables');
             go('?p=receivables', 'Receipt deleted');
         }
         need('request');
@@ -660,6 +699,7 @@ case 'receivables':
         q("INSERT INTO receivables (customer_id, sales_person, state, amount, received_on, against, note, status, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, 'approved', ?)", [
             party_id($customer, isset($_POST['gst']) ? true : null, $_POST['gstin'] ?? '', 'customers'), add_name('sales_people', $sp), $state,
             $amt, $on, $against, trim($_POST['note'] ?? '') ?: null, me()['id']]);
+        activity("💰 New receipt $customer — " . money($amt) . " ($state, " . ucfirst($against) . ($sp !== '' ? ", $sp" : '') . ')', '?p=receivables');
         go('?p=receivables', 'Receipt saved — added to the balance');
     }
     $w = ['1=1']; $args = [];
@@ -726,7 +766,9 @@ case 'cash':
     if ($post) {
         need('balance');
         if ($a === 'delete') {
+            $ce = q('SELECT * FROM cash_entries WHERE id = ?', [(int) ($_POST['id'] ?? 0)])->fetch();
             q('DELETE FROM cash_entries WHERE id = ?', [(int) ($_POST['id'] ?? 0)]);
+            if ($ce) activity('🗑 Deleted balance entry ' . ucfirst($ce['kind']) . ' ' . money($ce['amount']), '?p=cash');
             go('?p=cash', 'Entry deleted');
         }
         $kind = enum_in($_POST['kind'] ?? '', ['opening', 'adjustment', 'expense']);
@@ -734,6 +776,7 @@ case 'cash':
         if ($kind === 'expense') $amt = '-' . ltrim($amt, '-');
         q("INSERT INTO cash_entries (entry_date, amount, kind, note, status, reviewed_by, created_by) VALUES (?, ?, ?, ?, 'approved', ?, ?)",
           [date_in($_POST['entry_date'] ?? ''), $amt, $kind, trim($_POST['note'] ?? '') ?: null, me()['id'], me()['id']]);
+        activity('🏦 Balance entry: ' . ucfirst($kind) . ' ' . money($amt) . (trim($_POST['note'] ?? '') !== '' ? ' — ' . trim($_POST['note']) : ''), '?p=cash');
         go('?p=cash', 'Balance updated');
     }
     $rows = q('SELECT c.*, u.name FROM cash_entries c JOIN users u ON u.id = c.created_by ORDER BY c.entry_date DESC, c.id DESC')->fetchAll();
@@ -771,6 +814,8 @@ case 'statement':
     $rows = q('SELECT entry_date AS date, kind, detail, ref_id, amount,
                       CAST(? AS DECIMAL(14,2)) + SUM(amount) OVER (ORDER BY entry_date, kind <> \'opening\', kind, row_id ROWS UNBOUNDED PRECEDING) AS balance
                FROM statement WHERE entry_date BETWEEN ? AND ? ORDER BY entry_date, kind <> \'opening\', kind, row_id', [$open, $from, $to])->fetchAll();
+    $show_bal = can('see_cash'); // employee: no balance figures
+    if (!$show_bal) $rows = array_map(fn($r) => array_diff_key($r, ['balance' => 1]), $rows);
     if (isset($_GET['csv'])) csv('statement', $rows);
     $in  = array_sum(array_filter(array_column($rows, 'amount'), fn($v) => $v > 0));
     $out = array_sum(array_filter(array_column($rows, 'amount'), fn($v) => $v < 0));
@@ -781,16 +826,16 @@ case 'statement':
       <button>Show</button>
     </form>
     <div class="stats">
-      <article class="stat blue" data-icon="📂"><small>Opening</small><div class="big"><?= money($open) ?></div></article>
+      <?php if ($show_bal): ?><article class="stat blue" data-icon="📂"><small>Opening</small><div class="big"><?= money($open) ?></div></article><?php endif ?>
       <article class="stat green" data-icon="⬇️"><small>Money in</small><div class="big pos"><?= money($in) ?></div></article>
       <article class="stat red" data-icon="⬆️"><small>Money out</small><div class="big neg"><?= money($out) ?></div></article>
-      <article class="stat" data-icon="🏦"><small>Closing</small><div class="big"><?= money($rows ? end($rows)['balance'] : $open) ?></div></article>
+      <?php if ($show_bal): ?><article class="stat" data-icon="🏦"><small>Closing</small><div class="big"><?= money($rows ? end($rows)['balance'] : $open) ?></div></article><?php endif ?>
     </div>
-    <div class="tbl"><table><thead><tr><th>Date</th><th>Type</th><th>Detail</th><th class="right">Amount</th><th class="right">Balance</th></tr></thead><tbody>
+    <div class="tbl"><table><thead><tr><th>Date</th><th>Type</th><th>Detail</th><th class="right">Amount</th><?= $show_bal ? '<th class="right">Balance</th>' : '' ?></tr></thead><tbody>
     <?php foreach ($rows as $r): ?>
       <tr><td><?= $date($r['date']) ?></td><td><?= h(ucfirst($r['kind'])) ?></td>
         <td><?= $r['kind'] === 'payment' ? '<a href="?p=payment&id=' . (int) $r['ref_id'] . '">' . h($r['detail']) . '</a>' : h($r['detail']) ?></td>
-        <td class="right <?= $r['amount'] < 0 ? 'neg' : 'pos' ?>"><?= money($r['amount']) ?></td><td class="right"><strong><?= money($r['balance']) ?></strong></td></tr>
+        <td class="right <?= $r['amount'] < 0 ? 'neg' : 'pos' ?>"><?= money($r['amount']) ?></td><?= $show_bal ? '<td class="right"><strong>' . money($r['balance']) . '</strong></td>' : '' ?></tr>
     <?php endforeach;
     if (!$rows): ?><tr><td colspan="5" class="empty">No money movements in this period.</td></tr><?php endif ?></tbody></table></div>
     <?php foot();
@@ -804,6 +849,7 @@ case 'import':
         if (!$file || $file['error'] !== UPLOAD_ERR_OK) fail('Upload failed. Max size is ' . ini_get('upload_max_filesize') . '.');
         if (strtolower(pathinfo($file['name'], PATHINFO_EXTENSION)) !== 'xlsx') fail('Please upload an .xlsx file (in Excel: File → Save As → Excel Workbook).');
         $res = import_register($file['tmp_name'], (int) me()['id']);
+        activity("📥 Imported Excel {$file['name']}: {$res['added']} invoices added" . ($res['skipped'] ? ", {$res['skipped']} skipped" : ''), '?p=payments');
     }
     head('Import from Excel'); ?>
     <?php if ($res): ?>
@@ -824,6 +870,33 @@ case 'import':
         <div class="row"><input type="file" name="file" accept=".xlsx" required><button>📥 Import</button></div></form>
     </div>
     <?php foot();
+
+// ── activity log: everything everyone did (Administrator / Super admin) ──
+case 'activity':
+    need('activity');
+    $w = ['1=1']; $args = [];
+    if ($uid = (int) ($_GET['who'] ?? 0)) { $w[] = 'a.user_id = ?'; $args[] = $uid; }
+    if (isset(ROLES[$_GET['role'] ?? ''])) { $w[] = 'u.role = ?'; $args[] = $_GET['role']; }
+    if ($d = date_or_null($_GET['from'] ?? '')) { $w[] = 'a.created_at >= ?'; $args[] = $d; }
+    if ($d = date_or_null($_GET['to'] ?? ''))   { $w[] = 'a.created_at < ? + INTERVAL 1 DAY'; $args[] = $d; }
+    if (($s = trim($_GET['q'] ?? '')) !== '') { $w[] = 'a.what LIKE ?'; $args[] = "%$s%"; }
+    $rows = q('SELECT a.*, u.name, u.role FROM activity a JOIN users u ON u.id = a.user_id WHERE ' . implode(' AND ', $w) . ' ORDER BY a.id DESC LIMIT 500', $args)->fetchAll();
+    if (isset($_GET['csv'])) csv('activity', array_map(fn($r) => ['when' => $r['created_at'], 'who' => $r['name'], 'role' => $r['role'], 'what' => $r['what']], $rows));
+    $qs = http_build_query(array_diff_key($_GET, ['p' => 1]));
+    head('Activity log', '<a href="?p=activity&csv=1' . ($qs ? '&' . h($qs) : '') . '" role="button" class="secondary">⬇ Excel (CSV)</a>'); ?>
+    <form class="filters panel"><input type="hidden" name="p" value="activity">
+      <label>Person<select name="who"><option value="">Everyone</option>
+        <?php foreach (q('SELECT id, name FROM users WHERE deleted_at IS NULL ORDER BY name')->fetchAll() as $p2): ?><option value="<?= $p2['id'] ?>" <?= $sel('who', (string) $p2['id']) ?>><?= h($p2['name']) ?></option><?php endforeach ?></select></label>
+      <label>Role<select name="role"><option value="">All</option>
+        <?php foreach (ROLES as $k => $l): ?><option value="<?= $k ?>" <?= $sel('role', $k) ?>><?= h(strtok($l, ':')) ?></option><?php endforeach ?></select></label>
+      <label>From<input type="date" name="from" value="<?= h($_GET['from'] ?? '') ?>"></label>
+      <label>To<input type="date" name="to" value="<?= h($_GET['to'] ?? '') ?>"></label>
+      <label>Search<input name="q" value="<?= h($_GET['q'] ?? '') ?>" placeholder="party, amount…"></label>
+      <button>Filter</button>
+    </form>
+    <?php $rows ? activity_list($rows) : print('<div class="panel empty">No activity matches.</div>');
+    if (count($rows) === 500): ?><p><small>Showing the latest 500. Narrow the dates to see older ones.</small></p><?php endif;
+    foot();
 
 // ── users (developer manages logins) ──────────────────────────────────────
 case 'users':

@@ -409,3 +409,21 @@ body.solo .content { max-width: 1000px; margin: 0 auto; }
   body.solo .topbar strong, body.solo .who > span:last-child { display: none; }
   body.solo .topbar img { width: 104px; }
 }
+
+/* ── activity log ── */
+nav.tabs.people { margin-top: -.4rem; }
+nav.tabs.people a.on { background: var(--brand); border-color: var(--brand); }
+.acts { display: grid; gap: .15rem; margin-bottom: 1.2rem; }
+.act-day { margin: .9rem 0 .3rem; font-size: .75rem; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.act-day:first-child { margin-top: 0; }
+.act { display: flex; gap: .75rem; align-items: flex-start; padding: .65rem .9rem; border: 1px solid var(--line); border-radius: 12px; background: #fff;
+  animation: rise .35s ease backwards; }
+.act + .act { margin-top: .35rem; }
+.act .avatar { width: 2rem; height: 2rem; font-size: .85rem; }
+.act-body { min-width: 0; }
+.act-body small { color: var(--muted); font-weight: 600; }
+.act-what { margin-top: .1rem; color: #344054; overflow-wrap: anywhere; }
+.act-what a { color: inherit; text-decoration: none; } .act-what a:hover { color: var(--brand); text-decoration: underline; }
+.role-tag { padding: .05rem .45rem; border-radius: 999px; background: #f1f5f9; color: #475467; font-size: .7rem; font-weight: 800; }
+.r-employee .role-tag { background: #e0f2fe; color: #075985; } .r-employee .avatar { background: #e0f2fe; color: #075985; }
+.r-admin .role-tag { background: #dcfce7; color: #166534; } .r-administrator .role-tag { background: var(--brand-soft); color: var(--brand-dark); }
