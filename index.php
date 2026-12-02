@@ -66,8 +66,8 @@ case 'logout':
 
 // ── dashboard: admin sees alerts + approvals, everyone else the money overview ─
 case 'home':
-    $dues = q('SELECT * FROM upcoming_dues ORDER BY due_date')->fetchAll();
-    [$t] = summarize(q('SELECT * FROM payment_register')->fetchAll());
+    $dues = q('SELECT * FROM upcoming_dues WHERE 1' . own_sql() . ' ORDER BY due_date')->fetchAll();
+    [$t] = summarize(q('SELECT * FROM payment_register WHERE 1' . own_sql())->fetchAll());
     $mine = pending_for_me();
     $popup = ($dues || $mine) && empty($_SESSION['dues_seen']);
     if ($popup) $_SESSION['dues_seen'] = true;
@@ -119,8 +119,9 @@ case 'home':
         </div>
     <?php else:
         $bal = q('SELECT balance FROM current_balance')->fetchColumn();
-        $mon = q("SELECT (SELECT COALESCE(SUM(amount), 0) FROM receivables WHERE status = 'approved' AND received_on >= DATE_FORMAT(CURDATE(), '%Y-%m-01')) AS received,
-                         (SELECT COALESCE(SUM(amount), 0) FROM payouts WHERE in_balance AND paid_on >= DATE_FORMAT(CURDATE(), '%Y-%m-01')) AS paid")->fetch();
+        $mon = q("SELECT (SELECT COALESCE(SUM(amount), 0) FROM receivables WHERE status = 'approved' AND received_on >= DATE_FORMAT(CURDATE(), '%Y-%m-01')" . own_sql() . ") AS received,
+                         (SELECT COALESCE(SUM(po.amount), 0) FROM payouts po JOIN payments pm ON pm.id = po.payment_id
+                           WHERE po.in_balance AND po.paid_on >= DATE_FORMAT(CURDATE(), '%Y-%m-01')" . own_sql('pm.created_by') . ") AS paid")->fetch();
         $open_req = can('request') && !can('all_requests') ? (int) q("SELECT COUNT(*) FROM requests WHERE created_by = ? AND status = 'pending'", [me()['id']])->fetchColumn()
                                    : (int) q("SELECT COUNT(*) FROM requests WHERE status = 'pending'")->fetchColumn();
         $acts = can('request') ? '<a href="?p=payment" role="button">＋ New invoice</a><a href="?p=receivables#add" role="button" class="secondary">＋ Receipt</a>' : '';
@@ -132,21 +133,21 @@ case 'home':
           <?php if (can('see_cash')): ?>
           <article class="stat" data-icon="🏦"><small>Current balance</small><div class="big <?= $bal < 0 ? 'neg' : '' ?>"><?= money($bal) ?></div></article>
           <?php else: // employee: no current balance ?>
-          <article class="stat" data-icon="🧾"><small>Total invoiced</small><div class="big"><a href="?p=payments"><?= money($t['invoiced']) ?></a></div></article>
+          <article class="stat" data-icon="🧾"><small>My invoices total</small><div class="big"><a href="?p=payments"><?= money($t['invoiced']) ?></a></div></article>
           <?php endif ?>
-          <article class="stat" data-icon="📌"><small>Total outstanding</small><div class="big"><a href="?p=outstanding"><?= money($t['outstanding']) ?></a></div></article>
-          <article class="stat red" data-icon="⏰"><small>Overdue outstanding</small><div class="big neg"><a href="?p=payments&age=overdue"><?= money($t['overdue']) ?></a></div></article>
+          <article class="stat" data-icon="📌"><small><?= can('own_only') ? 'My outstanding' : 'Total outstanding' ?></small><div class="big"><a href="?p=outstanding"><?= money($t['outstanding']) ?></a></div></article>
+          <article class="stat red" data-icon="⏰"><small><?= can('own_only') ? 'My overdue' : 'Overdue outstanding' ?></small><div class="big neg"><a href="?p=payments&age=overdue"><?= money($t['overdue']) ?></a></div></article>
           <article class="stat green" data-icon="📨"><small><?= can('request') && !can('all_requests') ? 'My pending requests' : 'Pending approvals' ?></small>
             <div class="big"><a href="?p=approvals"><?= $open_req ?></a></div></article>
         </div>
         <div class="two">
-          <article><header>🧾 Payables</header><table class="kv">
+          <article><header>🧾 <?= can('own_only') ? 'My invoices' : 'Payables' ?></header><table class="kv">
             <tr><td>Total invoiced</td><td class="right"><?= money($t['invoiced']) ?></td></tr>
             <tr><td>Total paid</td><td class="right pos"><?= money($t['paid']) ?></td></tr>
             <tr><td>Total outstanding</td><td class="right"><strong><?= money($t['outstanding']) ?></strong></td></tr>
             <tr><td>Invoices with balance</td><td class="right"><?= $t['with_balance'] ?></td></tr>
             <tr><td>Fully paid invoices</td><td class="right"><?= $t['fully_paid'] ?></td></tr>
-            <?php [$rc, $ra] = q('SELECT COUNT(*), COALESCE(SUM(payable), 0) FROM payment_register WHERE payable > 0')->fetch(PDO::FETCH_NUM); ?>
+            <?php [$rc, $ra] = q('SELECT COUNT(*), COALESCE(SUM(payable), 0) FROM payment_register WHERE payable > 0' . own_sql())->fetch(PDO::FETCH_NUM); ?>
             <tr><td><a href="?p=payments&pay=ready">💸 Approved, ready to pay (<?= (int) $rc ?>)</a></td><td class="right"><strong><?= money($ra) ?></strong></td></tr>
             <tr><td>Paid this month</td><td class="right neg"><?= money($mon['paid']) ?></td></tr>
             <tr><td>Received this month</td><td class="right pos"><?= money($mon['received']) ?></td></tr>
@@ -265,7 +266,7 @@ case 'payments':
              'd31_60' => 'days_overdue BETWEEN 31 AND 60', 'd61_90' => 'days_overdue BETWEEN 61 AND 90', 'd90' => 'days_overdue > 90'];
     if (isset($ages[$_GET['age'] ?? ''])) { $w[] = $ages[$_GET['age']] . " AND status <> 'rejected'"; $desc[] = AGEING[$_GET['age']] ?? 'Overdue'; }
     // ponytail: no paging; add LIMIT/OFFSET when the register passes a few thousand invoices
-    $rows = q('SELECT * FROM payment_register WHERE ' . implode(' AND ', $w) . ' ORDER BY due_date, id', $args)->fetchAll();
+    $rows = q('SELECT * FROM payment_register WHERE ' . implode(' AND ', $w) . own_sql() . ' ORDER BY due_date, id', $args)->fetchAll();
     $qs = http_build_query(array_diff_key($_GET, ['p' => 1]));
     if (isset($_GET['xlsx'])) register_workbook($rows, implode(', ', $desc));
     [$t] = summarize($rows);
@@ -308,7 +309,7 @@ case 'payments':
 
 // ── party-wise outstanding ────────────────────────────────────────────────
 case 'outstanding':
-    [$t, $parties] = summarize(q('SELECT * FROM payment_register')->fetchAll());
+    [$t, $parties] = summarize(q('SELECT * FROM payment_register WHERE 1' . own_sql())->fetchAll());
     head('Party-wise outstanding', '<a href="?p=payments&xlsx=1" role="button" class="secondary">⬇ Excel (all 3 sheets)</a>'); ?>
     <div class="tbl"><table><thead><tr><th>Party</th><th class="right">Invoices</th><th class="right">Total invoiced</th><th class="right">Paid</th>
       <th class="right">Outstanding</th><th class="right">Overdue amount</th><th class="right">Oldest days overdue</th></tr></thead><tbody>
@@ -326,7 +327,7 @@ case 'outstanding':
 case 'payment':
     $id = (int) ($_GET['id'] ?? 0);
     $pm = $id ? (q("SELECT r.*, u.name AS creator, v.name AS reviewer, (SELECT approvers FROM requests WHERE type = 'invoice' AND id = r.id) AS approvers
-                    FROM payment_register r JOIN users u ON u.id = r.created_by LEFT JOIN users v ON v.id = r.reviewed_by WHERE r.id = ?", [$id])->fetch() ?: fail('Invoice not found', 404)) : null;
+                    FROM payment_register r JOIN users u ON u.id = r.created_by LEFT JOIN users v ON v.id = r.reviewed_by WHERE r.id = ?" . own_sql('r.created_by'), [$id])->fetch() ?: fail('Invoice not found', 404)) : null;
     if (!$pm) need('request');
     $from = $pm ? null : (int) ($_GET['from'] ?? 0); // new invoice typed from an invoice photo in the inbox
     $inb = $from ? (q('SELECT i.*, u.name AS by_name FROM inbox i JOIN users u ON u.id = i.uploaded_by WHERE i.id = ? AND i.closed_at IS NULL', [$from])->fetch()
@@ -583,7 +584,7 @@ case 'payment':
     foot();
 
 case 'file':
-    $f = q('SELECT * FROM attachments WHERE id = ?', [(int) ($_GET['id'] ?? 0)])->fetch() ?: fail('File not found', 404);
+    $f = q('SELECT a.* FROM attachments a JOIN payments pm ON pm.id = a.payment_id WHERE a.id = ?' . own_sql('pm.created_by'), [(int) ($_GET['id'] ?? 0)])->fetch() ?: fail('File not found', 404);
     send_file($f['file_path'], $f['file_name']);
 
 // ── invoice photos: 'user' logins send them, the Administrator turns them into invoices ──
@@ -652,6 +653,7 @@ case 'inbox':
 // ── chat ──────────────────────────────────────────────────────────────────
 case 'msgs': // polled by the chat box
     $pid = (int) ($_GET['payment'] ?? 0);
+    if ($pid && !q('SELECT 1 FROM payments WHERE id = ?' . own_sql(), [$pid])->fetch()) { http_response_code(403); exit; }
     $rows = q('SELECT m.*, u.name FROM messages m JOIN users u ON u.id = m.user_id WHERE ' . ($pid ? 'm.payment_id = ?' : 'm.payment_id IS NULL') . ' AND m.id > ? ORDER BY m.id',
               $pid ? [$pid, (int) ($_GET['after'] ?? 0)] : [(int) ($_GET['after'] ?? 0)])->fetchAll();
     foreach ($rows as $m) echo msg_html($m);
@@ -666,7 +668,7 @@ case 'chat':
     }
     $msgs = array_reverse(q('SELECT m.*, u.name FROM messages m JOIN users u ON u.id = m.user_id WHERE m.payment_id IS NULL ORDER BY m.id DESC LIMIT 200')->fetchAll());
     $recent = q('SELECT m.*, u.name, p.name AS party FROM messages m JOIN users u ON u.id = m.user_id JOIN payments pm ON pm.id = m.payment_id
-                 JOIN parties p ON p.id = pm.party_id ORDER BY m.id DESC LIMIT 10')->fetchAll();
+                 JOIN parties p ON p.id = pm.party_id WHERE 1' . own_sql('pm.created_by') . ' ORDER BY m.id DESC LIMIT 10')->fetchAll();
     head('Team chat'); ?>
     <div class="two">
       <div>
@@ -713,7 +715,7 @@ case 'receivables':
     $rows = q('SELECT r.received_on, COALESCE(c.name, p.name) AS customer, r.sales_person, r.state, r.against, r.amount,
                       IF(COALESCE(c.gst_registered, p.gst_registered), \'Yes\', \'No\') AS gst_registered, COALESCE(c.gstin, p.gstin) AS gstin, r.note, r.status, r.id
                FROM receivables r LEFT JOIN customers c ON c.id = r.customer_id LEFT JOIN parties p ON p.id = r.party_id
-               WHERE ' . implode(' AND ', $w) . ' ORDER BY r.received_on DESC, r.id DESC', $args)->fetchAll();
+               WHERE ' . implode(' AND ', $w) . own_sql('r.created_by') . ' ORDER BY r.received_on DESC, r.id DESC', $args)->fetchAll();
     if (isset($_GET['csv'])) csv('receipts', array_map(fn($r) => array_diff_key($r, ['id' => 1]), $rows));
     $counted = array_filter($rows, fn($r) => $r['status'] !== 'rejected');
     $qs = http_build_query(array_diff_key($_GET, ['p' => 1]));
@@ -810,10 +812,11 @@ case 'statement':
     need('statement');
     $from = date_or_null($_GET['from'] ?? '') ?? date('Y-m-01');
     $to   = date_or_null($_GET['to'] ?? '') ?? date('Y-m-d');
-    $open = q('SELECT COALESCE(SUM(amount), 0) FROM statement WHERE entry_date < ?', [$from])->fetchColumn();
+    $mine = own_sql('owner_id'); // employee: only receipts they entered and payments on their invoices
+    $open = q('SELECT COALESCE(SUM(amount), 0) FROM statement WHERE entry_date < ?' . $mine, [$from])->fetchColumn();
     $rows = q('SELECT entry_date AS date, kind, detail, ref_id, amount,
                       CAST(? AS DECIMAL(14,2)) + SUM(amount) OVER (ORDER BY entry_date, kind <> \'opening\', kind, row_id ROWS UNBOUNDED PRECEDING) AS balance
-               FROM statement WHERE entry_date BETWEEN ? AND ? ORDER BY entry_date, kind <> \'opening\', kind, row_id', [$open, $from, $to])->fetchAll();
+               FROM statement WHERE entry_date BETWEEN ? AND ?' . $mine . ' ORDER BY entry_date, kind <> \'opening\', kind, row_id', [$open, $from, $to])->fetchAll();
     $show_bal = can('see_cash'); // employee: no balance figures
     if (!$show_bal) $rows = array_map(fn($r) => array_diff_key($r, ['balance' => 1]), $rows);
     if (isset($_GET['csv'])) csv('statement', $rows);

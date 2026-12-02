@@ -18,7 +18,7 @@ CREATE TABLE app_meta (
   k VARCHAR(30) PRIMARY KEY,
   v VARCHAR(100) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-INSERT INTO app_meta VALUES ('schema', '15');
+INSERT INTO app_meta VALUES ('schema', '16');
 
 CREATE TABLE users (
   id            INT AUTO_INCREMENT PRIMARY KEY,
@@ -251,13 +251,13 @@ CREATE OR REPLACE VIEW payment_register AS
 
 -- every money movement in one list (reports: filter on entry_date)
 CREATE OR REPLACE VIEW statement AS
-  SELECT c.entry_date, c.amount, c.kind, c.note AS detail, c.id AS ref_id, c.id AS row_id
+  SELECT c.entry_date, c.amount, c.kind, c.note AS detail, c.id AS ref_id, c.id AS row_id, NULL AS owner_id
     FROM cash_entries c WHERE c.status = 'approved'
   UNION ALL
-  SELECT r.received_on, r.amount, 'receipt', CONCAT(COALESCE(cu.name, p.name, 'Receipt'), ' (', r.against, ')'), r.id, r.id
+  SELECT r.received_on, r.amount, 'receipt', CONCAT(COALESCE(cu.name, p.name, 'Receipt'), ' (', r.against, ')'), r.id, r.id, r.created_by
     FROM receivables r LEFT JOIN customers cu ON cu.id = r.customer_id LEFT JOIN parties p ON p.id = r.party_id WHERE r.status = 'approved'
   UNION ALL
-  SELECT po.paid_on, -po.amount, 'payment', CONCAT(p.name, ': ', COALESCE(NULLIF(pm.invoice_no, ''), pm.products)), pm.id, po.id
+  SELECT po.paid_on, -po.amount, 'payment', CONCAT(p.name, ': ', COALESCE(NULLIF(pm.invoice_no, ''), pm.products)), pm.id, po.id, pm.created_by
     FROM payouts po JOIN payments pm ON pm.id = po.payment_id JOIN parties p ON p.id = pm.party_id WHERE po.in_balance;
 
 -- invoices that need an admin's yes/no (Approvals page)

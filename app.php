@@ -209,6 +209,9 @@ const MIGRATIONS = [
         "CREATE TABLE IF NOT EXISTS activity (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, what VARCHAR(500) NOT NULL, link VARCHAR(120) NULL,
            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (user_id) REFERENCES users(id), INDEX (created_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
     ],
+    16 => [ // statement view gets owner_id (employee sees only their own money movements); views are rebuilt after this
+        "DROP VIEW IF EXISTS current_balance, statement",
+    ],
 ];
 
 function q(string $sql, array $args = []): PDOStatement
@@ -236,7 +239,8 @@ const ROLES = ['administrator' => 'Administrator: full rights, pays', 'employee'
 const PERMS = [
     'view'         => ['superadmin', 'admin', 'administrator', 'employee'], // invoices, receipts, party outstanding, files
     'request'      => ['administrator', 'employee'],            // create/edit invoices and receipts, send for approval
-    'all_requests' => ['administrator'],                        // see and edit everyone's requests (employee: only their own)
+    'all_requests' => ['administrator'],                        // see and edit everyone's requests
+    'own_only'     => ['employee'],                             // sees only invoices / receipts they made, never company totals
     'approve'      => ['admin'],                                // yes / no on requests sent to them
     'pay'          => ['administrator'],                        // record payments against approved invoices
     'files'        => ['administrator', 'employee'],
@@ -257,6 +261,8 @@ function bill_label(?string $t): string { return BILL_TYPES[$t] ?? (string) $t; 
 function can(string $perm): bool { return in_array(me()['role'] ?? '', PERMS[$perm], true); }
 // employee works only on their own requests; administrator on everyone's
 function can_edit_request(int|string $created_by): bool { return can('request') && (can('all_requests') || (int) $created_by === (int) me()['id']); }
+// employee: limit a query to their own invoices / receipts ("AND <col> = me"); everyone else: no limit
+function own_sql(string $col = 'created_by'): string { return can('own_only') ? " AND $col = " . (int) me()['id'] : ''; }
 // one line in the activity log
 function activity(string $what, ?string $link = null): void
 {
@@ -727,7 +733,7 @@ function head(string $title, string $actions = ''): void
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
 <link rel="stylesheet" href="pico.min.css">
-<link rel="stylesheet" href="style.css?v=30">
+<link rel="stylesheet" href="style.css?v=31">
 </head>
 <?php $solo = $u && count(array_filter($nav, fn($n) => can($n[3]))) <= 1; // one-page logins (User, Developer): no menu, just a top bar ?>
 <body class="<?= $u ? 'app' : 'auth' ?><?= $solo ? ' solo' : '' ?>">
